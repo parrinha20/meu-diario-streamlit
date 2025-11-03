@@ -63,17 +63,35 @@ def get_random_hex_color():
 
 @st.cache_resource
 def get_db_connection():
-    """Cria e armazena em cache a conexão com o banco de dados PostgreSQL."""
+    """
+    Cria e armazena em cache a conexão com o banco de dados PostgreSQL.
+    """
     try:
         conn = psycopg2.connect(st.secrets["database_url"], cursor_factory=psycopg2.extras.DictCursor)
-        # Definir autocommit=True é a forma mais fácil de fazer o psycopg2
-        # se comportar como o sqlite3 (sem transações implícitas em SELECTs).
         conn.autocommit = True
         return conn
     except Exception as e:
         st.error(f"Erro ao conectar ao banco de dados: {e}")
         st.info("Verifique se você configurou o 'database_url' nos Segredos (Secrets) do seu app no Streamlit Cloud.")
         st.stop()
+
+# --- CORREÇÃO (V7.0.4 / V5) ---
+# Esta função wrapper VERIFICA a conexão antes de usá-la.
+def get_safe_db_connection():
+    """
+    Obtém a conexão do cache e verifica se ela ainda está aberta.
+    Se estiver fechada (ex: por timeout do Neon), limpa o cache e cria uma nova.
+    """
+    conn = get_db_connection()
+    
+    # conn.closed: 0 = open, 1 = closed by conn.close(), 2 = broken/timeout
+    if conn.closed != 0:
+        st.cache_resource.clear() # Limpa o cache da conexão "morta"
+        conn = get_db_connection() # Recria a conexão
+    
+    return conn
+# --- FIM DA CORREÇÃO ---
+
 
 # --- Funções de Leitura (Refatoradas com 'autocommit' ou 'with') ---
 
@@ -1322,4 +1340,5 @@ url="postgres://user:password@host/dbname"
 # --- Ponto de Entrada do Script ---
 if __name__ == "__main__":
     main()
+"
 
