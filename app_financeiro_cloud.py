@@ -66,7 +66,6 @@ def get_db_connection():
     """Cria e armazena em cache a conexão com o banco de dados PostgreSQL."""
     try:
         conn = psycopg2.connect(st.secrets["database_url"], cursor_factory=psycopg2.extras.DictCursor)
-        # --- CORREÇÃO (V7.0.2) ---
         # Definir autocommit=True é a forma mais fácil de fazer o psycopg2
         # se comportar como o sqlite3 (sem transações implícitas em SELECTs).
         conn.autocommit = True
@@ -177,8 +176,6 @@ def get_valor_gasto_sql(conn, user_id, data_inicio, data_fim):
 
 
 # --- Funções de Banco de Dados (Escrita - com user_id) ---
-# Com autocommit=True, não precisamos mais de conn.commit() explícito
-# exceto para transações complexas (de múltiplos passos).
 
 def salvar_configuracao_no_db(conn, user_id, chave, valor_numerico=None, valor_texto=None):
     sql = ''' INSERT INTO configuracao(user_id, chave, valor_numerico, valor_texto) VALUES(%s,%s,%s,%s)
@@ -188,19 +185,15 @@ def salvar_configuracao_no_db(conn, user_id, chave, valor_numerico=None, valor_t
           '''
     with conn.cursor() as cursor:
         cursor.execute(sql, (user_id, chave, valor_numerico, valor_texto));
-    # conn.commit() não é mais necessário com autocommit
 
 
 def salvar_transacao_buffer(conn, user_id, data, tipo, categoria_nome, valor):
     with conn.cursor() as cursor:
         cursor.execute("INSERT INTO log_buffer (user_id, data, tipo, categoria_nome, valor) VALUES (%s, %s, %s, %s, %s)",
                        (user_id, data.strftime('%Y-%m-%d'), tipo, categoria_nome, valor))
-    # conn.commit() não é mais necessário com autocommit
 
 
 def salvar_transacao_com_itens(conn, user_id, data, categoria_nome, valor_total, itens_lista):
-    # Esta função PRECISA de uma transação.
-    # Desligamos o autocommit temporariamente para esta função.
     conn.autocommit = False 
     try:
         with conn.cursor() as cursor:
@@ -214,11 +207,11 @@ def salvar_transacao_com_itens(conn, user_id, data, categoria_nome, valor_total,
                     "INSERT INTO log_itens (id_transacao_buffer, user_id, nome_item, quantidade, preco_unitario) VALUES (%s, %s, %s, %s, %s)",
                     (id_transacao, user_id, item['nome_item'], item['quantidade'], item['preco_unitario']))
         
-        conn.commit(); # Commit da transação
+        conn.commit();
         st.success(f"Despesa '{categoria_nome}' (com {len(itens_lista)} itens) salva com sucesso!");
         st.session_state.itens_compra = []
     except (Exception, psycopg2.Error) as e:
-        conn.rollback(); # Rollback em caso de erro
+        conn.rollback();
         st.error(f"Erro ao salvar despesa com itens: {e}")
     finally:
         conn.autocommit = True # Liga o autocommit de volta
@@ -245,10 +238,8 @@ def registrar_usuario(conn, username, password):
         with conn.cursor() as cursor:
             cursor.execute("INSERT INTO usuarios (username, password_hash, primeiro_login) VALUES (%s, %s, %s)",
                            (username, password_hash, 1));
-        # conn.commit() não é mais necessário com autocommit
         return True
     except (Exception, psycopg2.Error) as e:
-        # conn.rollback() não é necessário com autocommit (falha individual)
         if "unique constraint" in str(e).lower() or "duplicate key" in str(e).lower():
             st.error(f"Erro: O nome de usuário '{username}' já existe. Tente outro.");
         else:
@@ -304,13 +295,9 @@ def pagina_setup_inicial(conn, user_id):
         submit_setup = st.form_submit_button("Salvar Configuração e Começar!")
         
         if submit_setup:
-            # --- CORREÇÃO (V7.0.2) ---
-            # Esta página inteira é uma GRANDE transação.
-            # Desligamos o autocommit temporariamente.
             conn.autocommit = False
             try:
                 with conn.cursor() as cursor:
-                    # Salva Saldos
                     salvar_configuracao_no_db(conn, user_id, "buffer_inicial", valor_numerico=valor_buffer);
                     salvar_configuracao_no_db(conn, user_id, "reserva_inicial", valor_numerico=valor_reserva)
                     
@@ -349,15 +336,20 @@ def pagina_setup_inicial(conn, user_id):
                     
                     cursor.execute("UPDATE usuarios SET primeiro_login = 0 WHERE id = %s", (user_id,))
                 
-                conn.commit(); # Commit da transação inteira
+                conn.commit();
+                
+                # --- CORREÇÃO (V7.0.3) ---
+                # Ligar o autocommit ANTES do rerun.
+                conn.autocommit = True 
+                
                 st.success("Configuração salva! O aplicativo será recarregado.");
                 st.session_state.primeiro_login = 0;
                 st.rerun()
             except (Exception, psycopg2.Error) as e:
                 conn.rollback(); 
+                conn.autocommit = True # Liga de volta mesmo se der erro
                 st.error(f"Erro ao salvar configuração: {e}")
-            finally:
-                conn.autocommit = True # Liga o autocommit de volta
+            # Finally não é mais necessário, pois movemos o autocommit=True para cima
 
 
 # --- Página 1: Lançamentos Diários ---
@@ -491,7 +483,6 @@ def pagina_cartao_credito(conn, user_id):
                                 "INSERT INTO log_cartao (user_id, data, nome, valor_total, parcelas_total, valor_parcela, valor_pago) VALUES (%s, %s, %s, %s, %s, %s, %s)",
                                 (user_id, data_compra.strftime('%Y-%m-%d'), nome_compra, valor_total, num_parcelas,
                                  valor_parcela, 0));
-                        # conn.commit() não é necessário
                         st.success(
                             f"Compra '{nome_compra}' ({num_parcelas}x de {formatar_brl(valor_parcela)}) registrada!");
                         st.rerun()
@@ -506,8 +497,6 @@ def pagina_cartao_credito(conn, user_id):
             data_pagamento = st.date_input("Data do Pagamento", datetime.now());
             submit_pagamento = st.form_submit_button("Registrar Pagamento")
             if submit_pagamento:
-                # --- CORREÇÃO (V7.0.2) ---
-                # Esta é uma transação complexa
                 conn.autocommit = False
                 try:
                     with conn.cursor() as cursor:
@@ -516,7 +505,7 @@ def pagina_cartao_credito(conn, user_id):
                         cat_cartao = cursor.fetchone();
                         nome_cat_cartao = cat_cartao['nome'] if cat_cartao else "Pagamento Fatura Cartão"
                         
-                        # Salva no buffer (esta função agora usa autocommit, mas não tem problema)
+                        # Esta função usa autocommit=True, mas não tem problema
                         salvar_transacao_buffer(conn, user_id, data_pagamento, 'despesa', nome_cat_cartao, valor_pago)
                         
                         valor_a_amortizar = valor_pago;
@@ -541,14 +530,18 @@ def pagina_cartao_credito(conn, user_id):
                                 (compra_att["valor_pago"], compra_att["id"], user_id))
                     
                     conn.commit();
+                    
+                    # --- CORREÇÃO (V7.0.3) ---
+                    conn.autocommit = True 
+                    
                     st.success(f"Pagamento de {formatar_brl(valor_pago)} registrado com sucesso!");
                     if valor_a_amortizar > 0: st.warning(
                         f"Aviso: Você pagou {formatar_brl(valor_a_amortizar)} a mais do que sua dívida registrada.")
                     st.rerun()
                 except (Exception, psycopg2.Error) as e:
-                    conn.rollback(); st.error(f"Erro ao processar pagamento: {e}")
-                finally:
+                    conn.rollback(); 
                     conn.autocommit = True
+                    st.error(f"Erro ao processar pagamento: {e}")
     with tab3:
         st.subheader("Atualizar Limite Total");
         st.write(f"Seu limite total atual no registro é: **{formatar_brl(limite_total)}**")
@@ -607,8 +600,6 @@ def pagina_reserva(conn, user_id):
                 if valor_aporte > saldo_buffer_atual:
                     st.error(f"Saldo insuficiente! Você só tem {formatar_brl(saldo_buffer_atual)} no Buffer.")
                 else:
-                    # --- CORREÇÃO (V7.0.2) ---
-                    # Transação de múltiplos passos
                     conn.autocommit = False
                     try:
                         salvar_transacao_buffer(conn, user_id, data_aporte, 'despesa', 'Aporte para Reserva', valor_aporte);
@@ -618,12 +609,16 @@ def pagina_reserva(conn, user_id):
                                 "INSERT INTO log_reserva (user_id, data, tipo, categoria, valor_bruto, valor_liquido, impostos) VALUES (%s, %s, %s, %s, %s, %s, %s)",
                                 (user_id, data_log, 'Aporte', 'Aporte Manual (do Buffer)', valor_aporte, valor_aporte, 0));
                         conn.commit()
+                        
+                        # --- CORREÇÃO (V7.0.3) ---
+                        conn.autocommit = True
+                        
                         st.success(f"Aporte de {formatar_brl(valor_aporte)} realizado com sucesso!");
                         st.rerun()
                     except (Exception, psycopg2.Error) as e:
-                        conn.rollback(); st.error(f"Erro ao fazer aporte: {e}")
-                    finally:
+                        conn.rollback(); 
                         conn.autocommit = True
+                        st.error(f"Erro ao fazer aporte: {e}")
     with tab2:
         st.subheader("Resgate (Reserva -> Buffer)");
         st.write("Use esta opção para registrar um resgate (manual ou automático) do seu investimento.")
@@ -643,8 +638,6 @@ def pagina_reserva(conn, user_id):
                             f"Erro: Você não pode resgatar {formatar_brl(valor_bruto_resgate)}. Seu saldo máximo é {formatar_brl(saldo_reserva_atual)}.")
                     else:
                         impostos_pagos = valor_bruto_resgate - valor_liquido_resgate
-                        # --- CORREÇÃO (V7.0.2) ---
-                        # Transação de múltiplos passos
                         conn.autocommit = False
                         try:
                             salvar_transacao_buffer(conn, user_id, data_resgate, 'renda', 'Resgate da Reserva',
@@ -656,13 +649,17 @@ def pagina_reserva(conn, user_id):
                                     (user_id, data_log, 'Resgate', 'Resgate para Buffer', -valor_bruto_resgate, -valor_liquido_resgate,
                                     impostos_pagos));
                             conn.commit()
+                            
+                            # --- CORREÇÃO (V7.0.3) ---
+                            conn.autocommit = True
+                            
                             st.success(
                                 f"Resgate de {formatar_brl(valor_liquido_resgate)} (líquido) registrado com sucesso!");
                             st.rerun()
                         except (Exception, psycopg2.Error) as e:
-                            conn.rollback(); st.error(f"Erro ao registrar resgate: {e}")
-                        finally:
+                            conn.rollback(); 
                             conn.autocommit = True
+                            st.error(f"Erro ao registrar resgate: {e}")
     with tab3:
         st.subheader("Lançar Juros (Atualizar Saldo)");
         st.write(f"O saldo registrado no Diário é: **{formatar_brl(saldo_reserva_atual)}**");
@@ -686,7 +683,6 @@ def pagina_reserva(conn, user_id):
                                 cursor.execute(
                                     "INSERT INTO log_reserva (user_id, data, tipo, categoria, valor_bruto, valor_liquido, impostos) VALUES (%s, %s, %s, %s, %s, %s, %s)",
                                     (user_id, data_log, 'Juros', 'Rendimento da Aplicação', juros, juros, 0));
-                            # conn.commit() não é necessário
                             st.success(f"Juros de {formatar_brl(juros)} lançados com sucesso!");
                             st.rerun()
                         except (Exception, psycopg2.Error) as e:
@@ -999,7 +995,6 @@ def pagina_configuracoes(conn, user_id):
                                     cursor.execute(
                                         "INSERT INTO categorias_despesa (user_id, nome, tipo, orcamento, vencimento, cor) VALUES (%s, %s, %s, %s, %s, %s)",
                                         (user_id, nome_categoria, tipo, orcamento, vencimento, cor));
-                                # conn.commit() não é necessário
                                 st.success(f"Categoria '{nome_categoria}' (Tipo: {tipo}) adicionada!");
                                 st.rerun()
                             except (Exception, psycopg2.Error) as e:
@@ -1020,7 +1015,6 @@ def pagina_configuracoes(conn, user_id):
                                 with conn.cursor() as cursor:
                                     cursor.execute("INSERT INTO categorias_renda (user_id, nome) VALUES (%s, %s)",
                                                    (user_id, nome_entrada));
-                                # conn.commit() não é necessário
                                 st.success(f"Categoria de renda '{nome_entrada}' adicionada!");
                                 st.rerun()
                             except (Exception, psycopg2.Error) as e:
@@ -1032,7 +1026,7 @@ def pagina_configuracoes(conn, user_id):
         st.markdown("---");
         st.subheader("Editar Categorias de Despesa Existentes (V6.2)")
         
-        categorias_db = get_categorias(conn, user_id, tipo='despesa') # Reutiliza a função
+        categorias_db = get_categorias(conn, user_id, tipo='despesa')
         
         if not categorias_db:
             st.info("Nenhuma categoria de despesa para editar.")
@@ -1053,7 +1047,6 @@ def pagina_configuracoes(conn, user_id):
                                 cursor.execute(
                                     "UPDATE categorias_despesa SET orcamento = %s, cor = %s, vencimento = %s WHERE id = %s AND user_id = %s",
                                     (novo_orcamento, nova_cor, novo_vencimento, cat['id'], user_id));
-                            # conn.commit() não é necessário
                             st.success(f"Categoria '{cat['nome']}' atualizada!");
                             st.rerun()
                         except (Exception, psycopg2.Error) as e:
@@ -1110,7 +1103,6 @@ def pagina_configuracoes(conn, user_id):
                         cursor.execute(
                             "INSERT INTO log_reserva (user_id, data, tipo, categoria, valor_bruto, valor_liquido, impostos) VALUES (%s, %s, %s, %s, %s, %s, %s)",
                             (user_id, data_log, tipo, categoria, valor_bruto, valor_liquido, impostos));
-                    # conn.commit() não é necessário
                     st.rerun()
                 except (Exception, psycopg2.Error) as e:
                     st.error(f"Erro ao reconciliar Reserva: {e}")
@@ -1122,8 +1114,6 @@ def pagina_configuracoes(conn, user_id):
             data_backup = datetime.now().strftime("%Y-%m-%d_%H%M%S");
             nome_zip = f"backup_script_{st.session_state.username}_{data_backup}.zip"
             try:
-                # O app no Streamlit Cloud talvez não tenha permissão de escrita
-                # Mas se tiver, isso funciona.
                 with zipfile.ZipFile(nome_zip, 'w', zipfile.ZIP_DEFLATED) as zipf:
                     if os.path.exists(ARQUIVO_SCRIPT): 
                         zipf.write(ARQUIVO_SCRIPT); 
@@ -1162,8 +1152,6 @@ def pagina_configuracoes(conn, user_id):
             if confirm_text_archive != f"FECHAR {ano_para_fechar}":
                 st.error("Confirmação falhou. Arquivamento cancelado.")
             else:
-                # --- CORREÇÃO (V7.0.2) ---
-                # Esta é uma transação MUITO complexa.
                 conn.autocommit = False
                 try:
                     with st.spinner(f"Arquivando ano {ano_para_fechar}... Isso pode levar um momento..."):
@@ -1205,7 +1193,7 @@ def pagina_configuracoes(conn, user_id):
                                 (user_id, ano_str))
 
                             st.write("Atualizando saldos iniciais...")
-                            # Esta função já usa autocommit, mas não tem problema se chamada dentro da transação
+                            # Esta função não precisa de commit separado
                             salvar_configuracao_no_db(conn, user_id, "buffer_inicial",
                                                       valor_numerico=saldo_final_buffer)
                             salvar_configuracao_no_db(conn, user_id, "reserva_inicial",
@@ -1218,17 +1206,20 @@ def pagina_configuracoes(conn, user_id):
                                  saldo_final_reserva, saldo_final_reserva, 0))
 
                     conn.commit()
+                    
+                    # --- CORREÇÃO (V7.0.3) ---
+                    conn.autocommit = True
+                    
                     st.success(f"\nSucesso! Ano {ano_para_fechar} foi fechado e arquivado.")
                     st.warning("O aplicativo será recarregado para refletir os novos saldos.")
                     st.rerun()
 
                 except (Exception, psycopg2.Error) as e:
                     conn.rollback()
+                    conn.autocommit = True
                     st.error(f"--- ERRO FATAL AO ARQUIVAR ---: {e}")
                     st.error(
                         "A operação foi revertida. Seus dados estão seguros. RESTAURE O BACKUP MAIS RECENTE se notar inconsistências.")
-                finally:
-                    conn.autocommit = True
 
 
 # --- ESTRUTURA PRINCIPAL DO APP ---
