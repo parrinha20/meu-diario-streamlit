@@ -337,9 +337,6 @@ def pagina_setup_inicial(conn, user_id):
                     cursor.execute("UPDATE usuarios SET primeiro_login = 0 WHERE id = %s", (user_id,))
                 
                 conn.commit();
-                
-                # --- CORREÇÃO (V7.0.3) ---
-                # Ligar o autocommit ANTES do rerun.
                 conn.autocommit = True 
                 
                 st.success("Configuração salva! O aplicativo será recarregado.");
@@ -347,9 +344,8 @@ def pagina_setup_inicial(conn, user_id):
                 st.rerun()
             except (Exception, psycopg2.Error) as e:
                 conn.rollback(); 
-                conn.autocommit = True # Liga de volta mesmo se der erro
+                conn.autocommit = True
                 st.error(f"Erro ao salvar configuração: {e}")
-            # Finally não é mais necessário, pois movemos o autocommit=True para cima
 
 
 # --- Página 1: Lançamentos Diários ---
@@ -505,7 +501,6 @@ def pagina_cartao_credito(conn, user_id):
                         cat_cartao = cursor.fetchone();
                         nome_cat_cartao = cat_cartao['nome'] if cat_cartao else "Pagamento Fatura Cartão"
                         
-                        # Esta função usa autocommit=True, mas não tem problema
                         salvar_transacao_buffer(conn, user_id, data_pagamento, 'despesa', nome_cat_cartao, valor_pago)
                         
                         valor_a_amortizar = valor_pago;
@@ -530,8 +525,6 @@ def pagina_cartao_credito(conn, user_id):
                                 (compra_att["valor_pago"], compra_att["id"], user_id))
                     
                     conn.commit();
-                    
-                    # --- CORREÇÃO (V7.0.3) ---
                     conn.autocommit = True 
                     
                     st.success(f"Pagamento de {formatar_brl(valor_pago)} registrado com sucesso!");
@@ -609,8 +602,6 @@ def pagina_reserva(conn, user_id):
                                 "INSERT INTO log_reserva (user_id, data, tipo, categoria, valor_bruto, valor_liquido, impostos) VALUES (%s, %s, %s, %s, %s, %s, %s)",
                                 (user_id, data_log, 'Aporte', 'Aporte Manual (do Buffer)', valor_aporte, valor_aporte, 0));
                         conn.commit()
-                        
-                        # --- CORREÇÃO (V7.0.3) ---
                         conn.autocommit = True
                         
                         st.success(f"Aporte de {formatar_brl(valor_aporte)} realizado com sucesso!");
@@ -649,8 +640,6 @@ def pagina_reserva(conn, user_id):
                                     (user_id, data_log, 'Resgate', 'Resgate para Buffer', -valor_bruto_resgate, -valor_liquido_resgate,
                                     impostos_pagos));
                             conn.commit()
-                            
-                            # --- CORREÇÃO (V7.0.3) ---
                             conn.autocommit = True
                             
                             st.success(
@@ -1233,8 +1222,8 @@ def main():
         st.info("Por favor, adicione um Segredo chamado 'database_url' com a sua URL de conexão do PostgreSQL (Neon).")
         st.code("""
 # Exemplo do que colocar nos Segredos do Streamlit:
-[database]
-database_url="postgres://user:password@host/dbname"
+[database_url]
+url="postgres://user:password@host/dbname"
 """)
         st.stop()
         
@@ -1284,12 +1273,14 @@ database_url="postgres://user:password@host/dbname"
         else:
             st.sidebar.title(f"Diário Financeiro (V7.0)")
             st.sidebar.write(f"Usuário: **{st.session_state.username}**")
+            
+            # --- CORREÇÃO (V7.0.3) ---
+            # Removido 'st.cache_resource.clear()' do logout
             if st.sidebar.button("Sair (Logout)"):
                 st.session_state.logged_in = False;
                 st.session_state.user_id = None;
                 st.session_state.username = None;
                 st.session_state.primeiro_login = 0
-                st.cache_resource.clear()
                 st.rerun()
 
             st.sidebar.write("---")
