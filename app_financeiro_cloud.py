@@ -1245,7 +1245,10 @@ url="postgres://user:password@host/dbname"
 """)
         st.stop()
         
-    conn = get_db_connection() 
+    # --- CORREÇÃO (V7.0.4 / V5) ---
+    # Chamando a nova função wrapper que verifica a conexão
+    conn = get_safe_db_connection()
+    # --- FIM DA CORREÇÃO ---
     
     if not st.session_state.logged_in:
         st.title("Bem-vindo ao Diário Financeiro (V7.0 Cloud)")
@@ -1292,8 +1295,6 @@ url="postgres://user:password@host/dbname"
             st.sidebar.title(f"Diário Financeiro (V7.0)")
             st.sidebar.write(f"Usuário: **{st.session_state.username}**")
             
-            # --- CORREÇÃO (V7.0.3) ---
-            # Removido 'st.cache_resource.clear()' do logout
             if st.sidebar.button("Sair (Logout)"):
                 st.session_state.logged_in = False;
                 st.session_state.user_id = None;
@@ -1340,5 +1341,4 @@ url="postgres://user:password@host/dbname"
 # --- Ponto de Entrada do Script ---
 if __name__ == "__main__":
     main()
-"
 
