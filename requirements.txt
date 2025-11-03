@@ -1,0 +1,5 @@
+streamlit
+pandas
+matplotlib
+passlib[sha256_crypt]
+psycopg2-binary
